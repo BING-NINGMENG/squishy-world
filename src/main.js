@@ -202,11 +202,34 @@ const deformationVelocity = new Float32Array(peachPositions.count);
 const deformationTarget = new Float32Array(peachPositions.count);
 const activePresses = new Map();
 const tapSqueezes = [];
-const crackOverlays = new Set();
 const pointerNdc = new THREE.Vector2();
 const raycaster = new THREE.Raycaster();
 const contactRadius = 0.58;
 let statusResetTimer;
+let filmClearTimer;
+
+const filmCanvas = document.createElement("canvas");
+filmCanvas.width = 512;
+filmCanvas.height = 256;
+const filmContext = filmCanvas.getContext("2d");
+const filmTexture = new THREE.CanvasTexture(filmCanvas);
+filmTexture.colorSpace = THREE.SRGBColorSpace;
+filmTexture.wrapS = THREE.RepeatWrapping;
+filmTexture.wrapT = THREE.ClampToEdgeWrapping;
+const filmMaterial = new THREE.MeshBasicMaterial({
+  map: filmTexture,
+  transparent: true,
+  opacity: 0.82,
+  depthWrite: false,
+  polygonOffset: true,
+  polygonOffsetFactor: -1,
+  polygonOffsetUnits: -1,
+  side: THREE.DoubleSide,
+});
+const filmMesh = new THREE.Mesh(peachGeometry, filmMaterial);
+filmMesh.position.copy(peachMesh.position);
+filmMesh.renderOrder = 2;
+peach.add(filmMesh);
 
 function findPeachContact(event) {
   const bounds = renderer.domElement.getBoundingClientRect();
@@ -234,128 +257,75 @@ function updateStatus(message, resetAfter = 0) {
   }
 }
 
-function addCrackOverlay(uv, held = false) {
-  const width = 512;
-  const height = 256;
-  const canvas = document.createElement("canvas");
-  canvas.width = width;
-  canvas.height = height;
-  const context = canvas.getContext("2d");
-  if (!context) return;
+function drawFilmWrinkles() {
+  filmContext.clearRect(0, 0, filmCanvas.width, filmCanvas.height);
+  if (activePresses.size === 0) {
+    filmTexture.needsUpdate = true;
+    return;
+  }
 
-  const centerX = uv.x * width;
-  const centerY = (1 - uv.y) * height;
-  const cracks = [];
-  const drawPath = (points) => {
-    context.beginPath();
-    context.moveTo(points[0][0], points[0][1]);
-    for (let i = 1; i < points.length; i += 1) {
-      context.lineTo(points[i][0], points[i][1]);
-    }
-    cracks.push(points);
-  };
+  const width = filmCanvas.width;
+  const height = filmCanvas.height;
+  filmContext.lineCap = "round";
+  filmContext.lineJoin = "round";
 
-  const armCount = 7 + Math.floor(Math.random() * 3);
-  for (let arm = 0; arm < armCount; arm += 1) {
-    const angle = (arm / armCount) * Math.PI * 2 + (Math.random() - 0.5) * 0.25;
-    const length = 20 + Math.random() * 22;
-    const directionX = Math.cos(angle);
-    const directionY = Math.sin(angle) * 0.52;
-    const bend = (Math.random() - 0.5) * 7;
-    const points = [
-      [centerX, centerY],
-      [centerX + directionX * length * 0.42 - directionY * bend, centerY + directionY * length * 0.42 + directionX * bend],
-      [centerX + directionX * length * 0.72 + directionY * bend, centerY + directionY * length * 0.72 - directionX * bend],
-      [centerX + directionX * length, centerY + directionY * length],
-    ];
-    drawPath(points);
+  for (const press of activePresses.values()) {
+    const centerX = press.uv.x * width;
+    const centerY = (1 - press.uv.y) * height;
+    const pressure = press.strength;
+    const radiusX = (34 + pressure * 24) * (0.85 + press.dragAmount * 0.25);
+    const radiusY = (23 + pressure * 18) * (0.85 + press.dragAmount * 0.25);
+    const copies = [centerX];
+    if (centerX < radiusX) copies.push(centerX + width);
+    if (centerX > width - radiusX) copies.push(centerX - width);
 
-    if (Math.random() < 0.72) {
-      const branchAt = 0.48 + Math.random() * 0.28;
-      const branchX = centerX + directionX * length * branchAt;
-      const branchY = centerY + directionY * length * branchAt;
-      const branchAngle = angle + (Math.random() < 0.5 ? -1 : 1) * (0.65 + Math.random() * 0.7);
-      const branchLength = length * (0.25 + Math.random() * 0.22);
-      drawPath([
-        [branchX, branchY],
-        [
-          branchX + Math.cos(branchAngle) * branchLength * 0.55,
-          branchY + Math.sin(branchAngle) * branchLength * 0.29,
-        ],
-        [
-          branchX + Math.cos(branchAngle) * branchLength,
-          branchY + Math.sin(branchAngle) * branchLength * 0.52,
-        ],
-      ]);
+    for (const copyX of copies) {
+      const halo = filmContext.createRadialGradient(
+        copyX, centerY, 2, copyX, centerY, Math.max(radiusX, radiusY) * 1.35,
+      );
+      halo.addColorStop(0, `rgba(255, 255, 255, ${0.08 + pressure * 0.055})`);
+      halo.addColorStop(0.55, "rgba(255, 255, 255, 0.035)");
+      halo.addColorStop(1, "rgba(255, 255, 255, 0)");
+      filmContext.fillStyle = halo;
+      filmContext.beginPath();
+      filmContext.ellipse(copyX, centerY, radiusX * 1.4, radiusY * 1.4, 0, 0, Math.PI * 2);
+      filmContext.fill();
+
+      const foldCount = 21;
+      for (let i = 0; i < foldCount; i += 1) {
+        const angle = (i / foldCount) * Math.PI * 2 + 0.09 * Math.sin(i * 7.3);
+        const inner = 0.25 + ((i * 17) % 9) * 0.047;
+        const outer = 0.57 + ((i * 13) % 8) * 0.07;
+        const bend = Math.sin(i * 13.1) * 11 + Math.cos(i * 3.2) * 4;
+        const startX = copyX + Math.cos(angle) * radiusX * inner;
+        const startY = centerY + Math.sin(angle) * radiusY * inner;
+        const endX = copyX + Math.cos(angle) * radiusX * outer;
+        const endY = centerY + Math.sin(angle) * radiusY * outer;
+        const controlX =
+          copyX + Math.cos(angle + 0.24 * Math.sin(i * 2.8)) * radiusX * (inner + outer) * 0.5 +
+          Math.sin(angle) * bend;
+        const controlY =
+          centerY + Math.sin(angle + 0.24 * Math.cos(i * 3.1)) * radiusY * (inner + outer) * 0.5 -
+          Math.cos(angle) * bend;
+
+        filmContext.beginPath();
+        filmContext.moveTo(startX, startY);
+        filmContext.quadraticCurveTo(controlX, controlY, endX, endY);
+        filmContext.strokeStyle = `rgba(159, 84, 111, ${0.08 + pressure * 0.075})`;
+        filmContext.lineWidth = 0.85 + (i % 3) * 0.32;
+        filmContext.stroke();
+
+        filmContext.beginPath();
+        filmContext.moveTo(startX - 0.8, startY - 0.8);
+        filmContext.quadraticCurveTo(controlX - 0.8, controlY - 0.8, endX - 0.8, endY - 0.8);
+        filmContext.strokeStyle = `rgba(255, 255, 255, ${0.24 + pressure * 0.14})`;
+        filmContext.lineWidth = 0.8 + (i % 2) * 0.28;
+        filmContext.stroke();
+      }
     }
   }
 
-  context.lineCap = "round";
-  context.lineJoin = "round";
-  for (const points of cracks) {
-    context.beginPath();
-    context.moveTo(points[0][0], points[0][1]);
-    for (let i = 1; i < points.length; i += 1) {
-      context.lineTo(points[i][0], points[i][1]);
-    }
-    context.strokeStyle = "rgba(151, 66, 94, 0.7)";
-    context.lineWidth = 2.8;
-    context.stroke();
-    context.strokeStyle = "rgba(255, 246, 249, 0.95)";
-    context.lineWidth = 1.1;
-    context.stroke();
-  }
-
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.colorSpace = THREE.SRGBColorSpace;
-  texture.wrapS = THREE.RepeatWrapping;
-  texture.wrapT = THREE.ClampToEdgeWrapping;
-  const material = new THREE.MeshBasicMaterial({
-    map: texture,
-    transparent: true,
-    opacity: 0.92,
-    depthWrite: false,
-    polygonOffset: true,
-    polygonOffsetFactor: -2,
-    polygonOffsetUnits: -2,
-    side: THREE.DoubleSide,
-  });
-  const overlay = new THREE.Mesh(peachGeometry, material);
-  overlay.position.copy(peachMesh.position);
-  overlay.renderOrder = 2;
-  peach.add(overlay);
-  const crack = { mesh: overlay, material, texture, held, remaining: 1.5 };
-  crackOverlays.add(crack);
-
-  if (crackOverlays.size > 6) {
-    removeCrackOverlay(crackOverlays.values().next().value);
-  }
-  return crack;
-}
-
-function removeCrackOverlay(overlay) {
-  if (!overlay) return;
-  peach.remove(overlay.mesh);
-  overlay.material.dispose();
-  overlay.texture.dispose();
-  crackOverlays.delete(overlay);
-}
-
-function updateCrackOverlays(deltaTime) {
-  for (const overlay of crackOverlays) {
-    if (overlay.held) {
-      overlay.remaining = 1.5;
-      overlay.material.opacity = 0.92;
-      continue;
-    }
-
-    overlay.remaining -= deltaTime;
-    if (overlay.remaining <= 0) {
-      removeCrackOverlay(overlay);
-    } else {
-      overlay.material.opacity = 0.92 * Math.min(1, overlay.remaining / 0.45);
-    }
-  }
+  filmTexture.needsUpdate = true;
 }
 
 function addPressureTarget(point, strength) {
@@ -552,13 +522,18 @@ function releasePress(pointerId) {
   const press = activePresses.get(pointerId);
   if (!press) return;
   activePresses.delete(pointerId);
-  if (press.crackOverlay) press.crackOverlay.held = false;
   const isTap = !press.moved && performance.now() - press.startedAt < 220;
   if (isTap) {
     if (tapSqueezes.length >= 4) tapSqueezes.shift();
     tapSqueezes.push({ point: press.point.clone(), duration: 0.22, remaining: 0.22 });
   }
   renderer.domElement.classList.toggle("is-squeezing", activePresses.size > 0);
+  window.clearTimeout(filmClearTimer);
+  if (activePresses.size > 0) {
+    drawFilmWrinkles();
+  } else {
+    filmClearTimer = window.setTimeout(drawFilmWrinkles, 320);
+  }
   if (activePresses.size > 0) return;
 
   playSquishSound(true);
@@ -572,20 +547,22 @@ renderer.domElement.addEventListener("pointerdown", (event) => {
 
   event.preventDefault();
   renderer.domElement.setPointerCapture(event.pointerId);
+  window.clearTimeout(filmClearTimer);
   const press = {
     point: contact.point,
     uv: contact.uv,
     origin: contact.point.clone(),
     lastCrackPoint: contact.point.clone(),
     strength: 1,
+    dragAmount: 0,
     startedAt: performance.now(),
     lastCrackleAt: performance.now(),
     moved: false,
   };
   activePresses.set(event.pointerId, press);
   renderer.domElement.classList.add("is-squeezing");
-  updateStatus("咔嚓～");
-  press.crackOverlay = addCrackOverlay(contact.uv, true);
+  updateStatus("沙沙脆脆～");
+  drawFilmWrinkles();
   playSquishSound();
   playCrackleSound();
 });
@@ -597,15 +574,16 @@ renderer.domElement.addEventListener("pointermove", (event) => {
   if (contact) {
     press.point.lerp(contact.point, 0.72);
     press.uv.copy(contact.uv);
-    if (press.origin.distanceToSquared(press.point) > 0.01) press.moved = true;
+    const travelSquared = press.origin.distanceToSquared(press.point);
+    press.dragAmount = Math.min(1, Math.sqrt(travelSquared) / 0.8);
+    if (travelSquared > 0.01) press.moved = true;
     const now = performance.now();
-    if (press.lastCrackPoint.distanceToSquared(press.point) > 0.09 && now - press.lastCrackleAt > 90) {
-      if (press.crackOverlay) press.crackOverlay.held = false;
-      press.crackOverlay = addCrackOverlay(press.uv, true);
+    if (press.lastCrackPoint.distanceToSquared(press.point) > 0.045 && now - press.lastCrackleAt > 70) {
       playCrackleSound(0.68);
       press.lastCrackPoint.copy(press.point);
       press.lastCrackleAt = now;
     }
+    drawFilmWrinkles();
   }
 });
 
@@ -649,7 +627,6 @@ function animate() {
   peach.rotation.y = -0.12 + Math.sin(elapsed * 0.48) * 0.018;
 
   updatePeachDeformation(deltaTime);
-  updateCrackOverlays(deltaTime);
   renderer.render(scene, camera);
   requestAnimationFrame(animate);
 }
