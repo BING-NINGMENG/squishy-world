@@ -201,6 +201,7 @@ const deformation = new Float32Array(peachPositions.count);
 const deformationVelocity = new Float32Array(peachPositions.count);
 const deformationTarget = new Float32Array(peachPositions.count);
 const activePresses = new Map();
+const tapSqueezes = [];
 const pointerNdc = new THREE.Vector2();
 const raycaster = new THREE.Raycaster();
 const contactRadius = 0.58;
@@ -227,23 +228,40 @@ function updateStatus(message, resetAfter = 0) {
   }
 }
 
+function addPressureTarget(point, strength) {
+  for (let i = 0; i < peachPositions.count; i += 1) {
+    const offset = i * 3;
+    const dx = originalPositions[offset] - point.x;
+    const dy = originalPositions[offset + 1] - point.y;
+    const dz = originalPositions[offset + 2] - point.z;
+    const distance = Math.sqrt(dx * dx + dy * dy + dz * dz);
+    const center = Math.exp(-(distance * distance) / (2 * contactRadius * contactRadius));
+    const ringDistance = (distance - contactRadius * 1.28) / 0.2;
+    const softRim = Math.exp(-(ringDistance * ringDistance));
+    deformationTarget[i] += strength * (-0.48 * center + 0.095 * softRim);
+  }
+}
+
 function updatePeachDeformation(deltaTime) {
-  if (activePresses.size === 0 && !deformation.some((value) => Math.abs(value) > 0.0001)) {
+  if (
+    activePresses.size === 0 &&
+    tapSqueezes.length === 0 &&
+    !deformation.some((value) => Math.abs(value) > 0.0001)
+  ) {
     return;
   }
 
   deformationTarget.fill(0);
   for (const press of activePresses.values()) {
-    for (let i = 0; i < peachPositions.count; i += 1) {
-      const offset = i * 3;
-      const dx = originalPositions[offset] - press.point.x;
-      const dy = originalPositions[offset + 1] - press.point.y;
-      const dz = originalPositions[offset + 2] - press.point.z;
-      const distance = Math.sqrt(dx * dx + dy * dy + dz * dz);
-      const center = Math.exp(-(distance * distance) / (2 * contactRadius * contactRadius));
-      const ringDistance = (distance - contactRadius * 1.28) / 0.2;
-      const softRim = Math.exp(-(ringDistance * ringDistance));
-      deformationTarget[i] += press.strength * (-0.48 * center + 0.095 * softRim);
+    addPressureTarget(press.point, press.strength);
+  }
+  for (let i = tapSqueezes.length - 1; i >= 0; i -= 1) {
+    const tap = tapSqueezes[i];
+    tap.remaining -= deltaTime;
+    if (tap.remaining <= 0) {
+      tapSqueezes.splice(i, 1);
+    } else {
+      addPressureTarget(tap.point, 1.15 * (tap.remaining / tap.duration));
     }
   }
 
@@ -371,12 +389,19 @@ function playSquishSound(isRelease = false) {
 }
 
 function releasePress(pointerId) {
-  if (!activePresses.delete(pointerId)) return;
+  const press = activePresses.get(pointerId);
+  if (!press) return;
+  activePresses.delete(pointerId);
+  const isTap = !press.moved && performance.now() - press.startedAt < 220;
+  if (isTap) {
+    if (tapSqueezes.length >= 4) tapSqueezes.shift();
+    tapSqueezes.push({ point: press.point.clone(), duration: 0.22, remaining: 0.22 });
+  }
   renderer.domElement.classList.toggle("is-squeezing", activePresses.size > 0);
   if (activePresses.size > 0) return;
 
   playSquishSound(true);
-  updateStatus("慢慢回弹中…", 700);
+  updateStatus(isTap ? "啵～弹回来啦" : "慢慢回弹中…", 700);
 }
 
 renderer.domElement.addEventListener("pointerdown", (event) => {
@@ -386,7 +411,13 @@ renderer.domElement.addEventListener("pointerdown", (event) => {
 
   event.preventDefault();
   renderer.domElement.setPointerCapture(event.pointerId);
-  activePresses.set(event.pointerId, { point, strength: 1 });
+  activePresses.set(event.pointerId, {
+    point,
+    origin: point.clone(),
+    strength: 1,
+    startedAt: performance.now(),
+    moved: false,
+  });
   renderer.domElement.classList.add("is-squeezing");
   updateStatus("软软的～");
   playSquishSound();
@@ -396,7 +427,10 @@ renderer.domElement.addEventListener("pointermove", (event) => {
   const press = activePresses.get(event.pointerId);
   if (!press) return;
   const point = findPeachContact(event);
-  if (point) press.point.lerp(point, 0.72);
+  if (point) {
+    press.point.lerp(point, 0.72);
+    if (press.origin.distanceToSquared(press.point) > 0.01) press.moved = true;
+  }
 });
 
 renderer.domElement.addEventListener("pointerup", (event) => releasePress(event.pointerId));
