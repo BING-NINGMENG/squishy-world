@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
+    <meta name="theme-color" content="#ffdbe8" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <link rel="icon" href="/favicon.ico" sizes="32x32" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <title>软软星球 · 粉桃捏捏乐</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <main class="game-shell" aria-label="软软星球捏捏乐">
+      <div id="canvas-container" class="canvas-container"></div>
+
+      <header class="top-bar">
+        <button class="round-button back-button" type="button" aria-label="返回">‹</button>
+        <div class="title-pill">
+          <span class="title-spark">✦</span>
+          <span>粉桃捏捏乐</span>
+        </div>
+        <button class="round-button sound-button" type="button" aria-label="声音已开启" aria-pressed="true">
+          <svg class="sound-on" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M4 9v6h4l5 4V5L8 9H4Z" />
+            <path d="M16 8.2a5 5 0 0 1 0 7.6M18.7 5.5a9 9 0 0 1 0 13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+          </svg>
+        </button>
+      </header>
+
+      <div class="status-card" aria-live="polite">
+        <span class="status-heart">♥</span>
+        <span>轻轻捏捏它</span>
+      </div>
+
+      <div class="bottom-fade" aria-hidden="true"></div>
+    </main>
+
+    <noscript>请开启 JavaScript 才能显示 3D 捏捏乐。</noscript>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
