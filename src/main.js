@@ -5,6 +5,11 @@ const shell = document.querySelector(".game-shell");
 const soundButton = document.querySelector(".sound-button");
 const backButton = document.querySelector(".back-button");
 const statusMessage = document.querySelector(".status-card > span:last-child");
+const progressFill = document.querySelector(".progress-fill");
+const progressValue = document.querySelector(".progress-value");
+const progressTrack = document.querySelector(".progress-track");
+const victoryOverlay = document.querySelector(".victory-overlay");
+const replayButton = document.querySelector(".replay-button");
 
 const scene = new THREE.Scene();
 scene.fog = new THREE.FogExp2(0xffdbe8, 0.018);
@@ -126,6 +131,7 @@ function makePeach() {
 
   for (const side of [-1, 1]) {
     const blush = new THREE.Mesh(new THREE.CircleGeometry(0.27, 32), blushMaterial);
+    blush.name = "face-blush";
     blush.scale.set(1.35, 0.78, 1);
     blush.position.set(side * 1.38, -0.28, 2.05);
     blush.rotation.y = side * -0.42;
@@ -140,6 +146,7 @@ function makePeach() {
 
   for (const side of [-1, 1]) {
     const eye = new THREE.Mesh(new THREE.SphereGeometry(0.09, 24, 16), faceMaterial);
+    eye.name = "face-eye";
     eye.scale.set(0.72, 1.05, 0.18);
     eye.position.set(side * 0.48, -0.08, 2.48);
     peach.add(eye);
@@ -149,6 +156,7 @@ function makePeach() {
     new THREE.TorusGeometry(0.115, 0.018, 12, 24, Math.PI),
     faceMaterial,
   );
+  mouth.name = "face-mouth";
   mouth.rotation.z = Math.PI;
   mouth.position.set(0, -0.49, 2.47);
   peach.add(mouth);
@@ -161,6 +169,7 @@ function makePeach() {
       metalness: 0,
     }),
   );
+  stem.name = "peach-stem";
   stem.position.set(0.03, 2.65, -0.05);
   stem.rotation.z = -0.16;
   stem.castShadow = true;
@@ -179,6 +188,7 @@ function makePeach() {
   leafShape.bezierCurveTo(1.12, -0.42, 0.48, -0.38, 0, 0);
   const leafGeometry = new THREE.ShapeGeometry(leafShape, 24);
   const leaf = new THREE.Mesh(leafGeometry, leafMaterial);
+  leaf.name = "peach-leaf";
   leaf.position.set(0.08, 2.72, 0.12);
   leaf.rotation.set(-0.28, -0.14, 0.22);
   leaf.scale.set(0.82, 0.82, 0.82);
@@ -202,11 +212,15 @@ const deformationVelocity = new Float32Array(peachPositions.count);
 const deformationTarget = new Float32Array(peachPositions.count);
 const activePresses = new Map();
 const tapSqueezes = [];
+const damageMarks = [];
+const fracturePieces = [];
 const pointerNdc = new THREE.Vector2();
 const raycaster = new THREE.Raycaster();
 const contactRadius = 0.58;
 let statusResetTimer;
 let filmClearTimer;
+let squeezeProgress = 0;
+let gameWon = false;
 
 const filmCanvas = document.createElement("canvas");
 filmCanvas.width = 512;
@@ -231,6 +245,28 @@ filmMesh.position.copy(peachMesh.position);
 filmMesh.renderOrder = 2;
 peach.add(filmMesh);
 
+const damageCanvas = document.createElement("canvas");
+damageCanvas.width = 512;
+damageCanvas.height = 256;
+const damageContext = damageCanvas.getContext("2d");
+const damageTexture = new THREE.CanvasTexture(damageCanvas);
+damageTexture.colorSpace = THREE.SRGBColorSpace;
+damageTexture.wrapS = THREE.RepeatWrapping;
+damageTexture.wrapT = THREE.ClampToEdgeWrapping;
+const damageMaterial = new THREE.MeshBasicMaterial({
+  map: damageTexture,
+  transparent: true,
+  depthWrite: false,
+  polygonOffset: true,
+  polygonOffsetFactor: -2,
+  polygonOffsetUnits: -2,
+  side: THREE.DoubleSide,
+});
+const damageMesh = new THREE.Mesh(peachGeometry, damageMaterial);
+damageMesh.position.copy(peachMesh.position);
+damageMesh.renderOrder = 3;
+peach.add(damageMesh);
+
 function findPeachContact(event) {
   const bounds = renderer.domElement.getBoundingClientRect();
   pointerNdc.set(
@@ -254,6 +290,193 @@ function updateStatus(message, resetAfter = 0) {
     statusResetTimer = window.setTimeout(() => {
       if (activePresses.size === 0) statusMessage.textContent = "轻轻捏捏它";
     }, resetAfter);
+  }
+}
+
+function drawDamageCracks() {
+  damageContext.clearRect(0, 0, damageCanvas.width, damageCanvas.height);
+  const width = damageCanvas.width;
+  const height = damageCanvas.height;
+
+  for (const mark of damageMarks) {
+    const centerX = mark.uv.x * width;
+    const centerY = (1 - mark.uv.y) * height;
+    const scale = 0.45 + mark.intensity * 0.9;
+    const crackCount = 5 + Math.floor(mark.intensity * 4);
+    const copies = [centerX];
+    if (centerX < 36) copies.push(centerX + width);
+    if (centerX > width - 36) copies.push(centerX - width);
+
+    for (const copyX of copies) {
+      for (let i = 0; i < crackCount; i += 1) {
+        const angle = (i / crackCount) * Math.PI * 2 + Math.sin(i * 9.7 + centerX) * 0.16;
+        const length = (9 + ((i * 17) % 13) + squeezeProgress * 8) * scale;
+        const bend = Math.sin(i * 5.3 + centerY) * 4 * scale;
+        const startX = copyX + Math.cos(angle) * 2;
+        const startY = centerY + Math.sin(angle) * 2;
+        const midX = copyX + Math.cos(angle) * length * 0.58 + bend * Math.sin(angle);
+        const midY = centerY + Math.sin(angle) * length * 0.58 - bend * Math.cos(angle);
+        const endX = copyX + Math.cos(angle + 0.04 * Math.sin(i * 2.8)) * length;
+        const endY = centerY + Math.sin(angle + 0.04 * Math.cos(i * 3.1)) * length;
+
+        damageContext.beginPath();
+        damageContext.moveTo(startX, startY);
+        damageContext.lineTo(midX, midY);
+        damageContext.lineTo(endX, endY);
+        damageContext.strokeStyle = `rgba(150, 66, 94, ${0.24 + mark.intensity * 0.34})`;
+        damageContext.lineWidth = 0.9 + mark.intensity * 0.75;
+        damageContext.lineCap = "round";
+        damageContext.stroke();
+
+        damageContext.beginPath();
+        damageContext.moveTo(startX - 0.7, startY - 0.7);
+        damageContext.lineTo(midX - 0.7, midY - 0.7);
+        damageContext.lineTo(endX - 0.7, endY - 0.7);
+        damageContext.strokeStyle = `rgba(255, 247, 249, ${0.35 + mark.intensity * 0.35})`;
+        damageContext.lineWidth = 0.65;
+        damageContext.stroke();
+      }
+    }
+  }
+
+  damageTexture.needsUpdate = true;
+}
+
+function updateProgress(amount, uv) {
+  if (gameWon || amount <= 0) return;
+  const previousPercent = Math.round(squeezeProgress * 100);
+  squeezeProgress = Math.min(1, squeezeProgress + amount);
+  if (uv) {
+    damageMarks.push({
+      uv: uv.clone(),
+      intensity: Math.min(1, 0.35 + squeezeProgress * 0.65),
+    });
+    if (damageMarks.length > 28) damageMarks.shift();
+  }
+
+  const percent = Math.round(squeezeProgress * 100);
+  for (const mark of damageMarks) {
+    mark.intensity = Math.min(1, mark.intensity + amount * 0.55);
+  }
+  if (uv || percent !== previousPercent) drawDamageCracks();
+  progressFill.style.width = `${percent}%`;
+  progressValue.textContent = `${percent}%`;
+  progressTrack.setAttribute("aria-valuenow", String(percent));
+  shell.classList.toggle("is-damaged", percent > 0);
+  if (squeezeProgress >= 1) breakPeachShell();
+}
+
+function createPeachFragments() {
+  const sectorCount = 8;
+  const sectors = Array.from({ length: sectorCount }, () => ({ positions: [], uvs: [] }));
+  const uvAttribute = peachGeometry.getAttribute("uv");
+  const index = peachGeometry.index;
+  const vertexCount = index ? index.count : peachPositions.count;
+
+  for (let i = 0; i < vertexCount; i += 3) {
+    const vertexIds = index
+      ? [index.getX(i), index.getX(i + 1), index.getX(i + 2)]
+      : [i, i + 1, i + 2];
+    const centerX = vertexIds.reduce((sum, id) => sum + originalPositions[id * 3], 0) / 3;
+    const centerY = vertexIds.reduce((sum, id) => sum + originalPositions[id * 3 + 1], 0) / 3;
+    const angle = (Math.atan2(centerY, centerX) + Math.PI) / (Math.PI * 2);
+    const sector = Math.min(sectorCount - 1, Math.floor(angle * sectorCount));
+    const shard = sectors[sector];
+
+    for (const id of vertexIds) {
+      const offset = id * 3;
+      shard.positions.push(
+        originalPositions[offset],
+        originalPositions[offset + 1],
+        originalPositions[offset + 2],
+      );
+      shard.uvs.push(uvAttribute.getX(id), uvAttribute.getY(id));
+    }
+  }
+
+  const pieces = [];
+  for (let i = 0; i < sectors.length; i += 1) {
+    const shard = sectors[i];
+    if (shard.positions.length === 0) continue;
+
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute("position", new THREE.Float32BufferAttribute(shard.positions, 3));
+    geometry.setAttribute("uv", new THREE.Float32BufferAttribute(shard.uvs, 2));
+    geometry.computeVertexNormals();
+
+    const mesh = new THREE.Group();
+    mesh.position.copy(peachMesh.position);
+    const shellPiece = new THREE.Mesh(geometry, peachMesh.material);
+    shellPiece.castShadow = true;
+    shellPiece.receiveShadow = true;
+    const crackPiece = new THREE.Mesh(geometry, damageMaterial);
+    crackPiece.renderOrder = 4;
+    mesh.add(shellPiece, crackPiece);
+    peach.add(mesh);
+
+    const angle = ((i + 0.5) / sectorCount) * Math.PI * 2;
+    pieces.push({
+      mesh,
+      velocity: new THREE.Vector3(
+        Math.cos(angle) * (1.1 + Math.random() * 0.65),
+        0.35 + Math.sin(angle) * 0.8 + Math.random() * 0.4,
+        0.6 + Math.random() * 0.5,
+      ),
+      spin: new THREE.Vector3(
+        (Math.random() - 0.5) * 2.8,
+        (Math.random() - 0.5) * 2.8,
+        (Math.random() - 0.5) * 2.8,
+      ),
+    });
+  }
+  return pieces;
+}
+
+function breakPeachShell() {
+  if (gameWon) return;
+  gameWon = true;
+  activePresses.clear();
+  tapSqueezes.length = 0;
+  renderer.domElement.classList.remove("is-squeezing");
+  window.clearTimeout(filmClearTimer);
+  drawFilmWrinkles();
+  peachMesh.visible = false;
+  filmMesh.visible = false;
+  damageMesh.visible = false;
+  for (const child of peach.children) {
+    if (child.name.startsWith("face-")) child.visible = false;
+  }
+
+  const softCore = new THREE.Mesh(
+    new THREE.SphereGeometry(2.55, 64, 48),
+    new THREE.MeshPhysicalMaterial({
+      color: 0xffc7d2,
+      roughness: 0.58,
+      clearcoat: 0.08,
+      sheen: 0.72,
+      sheenColor: new THREE.Color(0xffe6eb),
+    }),
+  );
+  softCore.name = "soft-peach-core";
+  softCore.position.copy(peachMesh.position);
+  softCore.scale.setScalar(0.75);
+  softCore.castShadow = true;
+  peach.add(softCore);
+
+  fracturePieces.push(...createPeachFragments());
+  victoryOverlay.hidden = false;
+  updateStatus("脆皮碎开啦！", 0);
+  playSquishSound();
+  playCrackleSound(1.7, 14);
+}
+
+function animateFracturePieces(deltaTime) {
+  for (const piece of fracturePieces) {
+    piece.velocity.y -= 2.2 * deltaTime;
+    piece.mesh.position.addScaledVector(piece.velocity, deltaTime);
+    piece.mesh.rotation.x += piece.spin.x * deltaTime;
+    piece.mesh.rotation.y += piece.spin.y * deltaTime;
+    piece.mesh.rotation.z += piece.spin.z * deltaTime;
   }
 }
 
@@ -488,11 +711,11 @@ function playSquishSound(isRelease = false) {
   }
 }
 
-function playCrackleSound(strength = 1) {
+function playCrackleSound(strength = 1, burstCount = 3) {
   if (!soundEnabled || !audioContext) return;
 
   const now = audioContext.currentTime;
-  for (let burst = 0; burst < 3; burst += 1) {
+  for (let burst = 0; burst < burstCount; burst += 1) {
     const duration = 0.022 + Math.random() * 0.022;
     const frameCount = Math.floor(audioContext.sampleRate * duration);
     const noiseBuffer = audioContext.createBuffer(1, frameCount, audioContext.sampleRate);
@@ -526,6 +749,7 @@ function releasePress(pointerId) {
   if (isTap) {
     if (tapSqueezes.length >= 4) tapSqueezes.shift();
     tapSqueezes.push({ point: press.point.clone(), duration: 0.22, remaining: 0.22 });
+    updateProgress(0.025, press.uv);
   }
   renderer.domElement.classList.toggle("is-squeezing", activePresses.size > 0);
   window.clearTimeout(filmClearTimer);
@@ -541,6 +765,7 @@ function releasePress(pointerId) {
 }
 
 renderer.domElement.addEventListener("pointerdown", (event) => {
+  if (gameWon) return;
   if (event.pointerType === "mouse" && event.button !== 0) return;
   const contact = findPeachContact(event);
   if (!contact) return;
@@ -553,6 +778,7 @@ renderer.domElement.addEventListener("pointerdown", (event) => {
     uv: contact.uv,
     origin: contact.point.clone(),
     lastCrackPoint: contact.point.clone(),
+    lastProgressPoint: contact.point.clone(),
     strength: 1,
     dragAmount: 0,
     startedAt: performance.now(),
@@ -565,6 +791,7 @@ renderer.domElement.addEventListener("pointerdown", (event) => {
   drawFilmWrinkles();
   playSquishSound();
   playCrackleSound();
+  updateProgress(0.06, contact.uv);
 });
 
 renderer.domElement.addEventListener("pointermove", (event) => {
@@ -577,6 +804,11 @@ renderer.domElement.addEventListener("pointermove", (event) => {
     const travelSquared = press.origin.distanceToSquared(press.point);
     press.dragAmount = Math.min(1, Math.sqrt(travelSquared) / 0.8);
     if (travelSquared > 0.01) press.moved = true;
+    const progressStep = press.point.distanceTo(press.lastProgressPoint);
+    if (progressStep > 0.025) {
+      updateProgress(progressStep * 0.025, press.uv);
+      press.lastProgressPoint.copy(press.point);
+    }
     const now = performance.now();
     if (press.lastCrackPoint.distanceToSquared(press.point) > 0.045 && now - press.lastCrackleAt > 70) {
       playCrackleSound(0.68);
@@ -617,16 +849,22 @@ backButton.addEventListener("click", () => {
   );
 });
 
+replayButton.addEventListener("click", () => window.location.reload());
+
 const clock = new THREE.Clock();
 
 function animate() {
   const deltaTime = Math.min(clock.getDelta(), 0.033);
   const elapsed = clock.elapsedTime;
-  peach.position.y += (0.12 + Math.sin(elapsed * 1.15) * 0.025 - peach.position.y) * 0.025;
-  peach.rotation.z = -0.04 + Math.sin(elapsed * 0.72) * 0.012;
-  peach.rotation.y = -0.12 + Math.sin(elapsed * 0.48) * 0.018;
-
-  updatePeachDeformation(deltaTime);
+  if (gameWon) {
+    animateFracturePieces(deltaTime);
+  } else {
+    peach.position.y += (0.12 + Math.sin(elapsed * 1.15) * 0.025 - peach.position.y) * 0.025;
+    peach.rotation.z = -0.04 + Math.sin(elapsed * 0.72) * 0.012;
+    peach.rotation.y = -0.12 + Math.sin(elapsed * 0.48) * 0.018;
+    for (const press of activePresses.values()) updateProgress(deltaTime * 0.07);
+    updatePeachDeformation(deltaTime);
+  }
   renderer.render(scene, camera);
   requestAnimationFrame(animate);
 }
