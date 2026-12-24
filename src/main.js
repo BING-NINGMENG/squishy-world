@@ -202,6 +202,7 @@ const deformationVelocity = new Float32Array(peachPositions.count);
 const deformationTarget = new Float32Array(peachPositions.count);
 const activePresses = new Map();
 const tapSqueezes = [];
+const crackOverlays = new Set();
 const pointerNdc = new THREE.Vector2();
 const raycaster = new THREE.Raycaster();
 const contactRadius = 0.58;
@@ -215,7 +216,12 @@ function findPeachContact(event) {
   );
   raycaster.setFromCamera(pointerNdc, camera);
   const hit = raycaster.intersectObject(peachMesh, false)[0];
-  return hit ? peachMesh.worldToLocal(hit.point.clone()) : null;
+  return hit
+    ? {
+        point: peachMesh.worldToLocal(hit.point.clone()),
+        uv: hit.uv.clone(),
+      }
+    : null;
 }
 
 function updateStatus(message, resetAfter = 0) {
@@ -225,6 +231,130 @@ function updateStatus(message, resetAfter = 0) {
     statusResetTimer = window.setTimeout(() => {
       if (activePresses.size === 0) statusMessage.textContent = "轻轻捏捏它";
     }, resetAfter);
+  }
+}
+
+function addCrackOverlay(uv, held = false) {
+  const width = 512;
+  const height = 256;
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const context = canvas.getContext("2d");
+  if (!context) return;
+
+  const centerX = uv.x * width;
+  const centerY = (1 - uv.y) * height;
+  const cracks = [];
+  const drawPath = (points) => {
+    context.beginPath();
+    context.moveTo(points[0][0], points[0][1]);
+    for (let i = 1; i < points.length; i += 1) {
+      context.lineTo(points[i][0], points[i][1]);
+    }
+    cracks.push(points);
+  };
+
+  const armCount = 7 + Math.floor(Math.random() * 3);
+  for (let arm = 0; arm < armCount; arm += 1) {
+    const angle = (arm / armCount) * Math.PI * 2 + (Math.random() - 0.5) * 0.25;
+    const length = 20 + Math.random() * 22;
+    const directionX = Math.cos(angle);
+    const directionY = Math.sin(angle) * 0.52;
+    const bend = (Math.random() - 0.5) * 7;
+    const points = [
+      [centerX, centerY],
+      [centerX + directionX * length * 0.42 - directionY * bend, centerY + directionY * length * 0.42 + directionX * bend],
+      [centerX + directionX * length * 0.72 + directionY * bend, centerY + directionY * length * 0.72 - directionX * bend],
+      [centerX + directionX * length, centerY + directionY * length],
+    ];
+    drawPath(points);
+
+    if (Math.random() < 0.72) {
+      const branchAt = 0.48 + Math.random() * 0.28;
+      const branchX = centerX + directionX * length * branchAt;
+      const branchY = centerY + directionY * length * branchAt;
+      const branchAngle = angle + (Math.random() < 0.5 ? -1 : 1) * (0.65 + Math.random() * 0.7);
+      const branchLength = length * (0.25 + Math.random() * 0.22);
+      drawPath([
+        [branchX, branchY],
+        [
+          branchX + Math.cos(branchAngle) * branchLength * 0.55,
+          branchY + Math.sin(branchAngle) * branchLength * 0.29,
+        ],
+        [
+          branchX + Math.cos(branchAngle) * branchLength,
+          branchY + Math.sin(branchAngle) * branchLength * 0.52,
+        ],
+      ]);
+    }
+  }
+
+  context.lineCap = "round";
+  context.lineJoin = "round";
+  for (const points of cracks) {
+    context.beginPath();
+    context.moveTo(points[0][0], points[0][1]);
+    for (let i = 1; i < points.length; i += 1) {
+      context.lineTo(points[i][0], points[i][1]);
+    }
+    context.strokeStyle = "rgba(151, 66, 94, 0.7)";
+    context.lineWidth = 2.8;
+    context.stroke();
+    context.strokeStyle = "rgba(255, 246, 249, 0.95)";
+    context.lineWidth = 1.1;
+    context.stroke();
+  }
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.wrapS = THREE.RepeatWrapping;
+  texture.wrapT = THREE.ClampToEdgeWrapping;
+  const material = new THREE.MeshBasicMaterial({
+    map: texture,
+    transparent: true,
+    opacity: 0.92,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
+    side: THREE.DoubleSide,
+  });
+  const overlay = new THREE.Mesh(peachGeometry, material);
+  overlay.position.copy(peachMesh.position);
+  overlay.renderOrder = 2;
+  peach.add(overlay);
+  const crack = { mesh: overlay, material, texture, held, remaining: 1.5 };
+  crackOverlays.add(crack);
+
+  if (crackOverlays.size > 6) {
+    removeCrackOverlay(crackOverlays.values().next().value);
+  }
+  return crack;
+}
+
+function removeCrackOverlay(overlay) {
+  if (!overlay) return;
+  peach.remove(overlay.mesh);
+  overlay.material.dispose();
+  overlay.texture.dispose();
+  crackOverlays.delete(overlay);
+}
+
+function updateCrackOverlays(deltaTime) {
+  for (const overlay of crackOverlays) {
+    if (overlay.held) {
+      overlay.remaining = 1.5;
+      overlay.material.opacity = 0.92;
+      continue;
+    }
+
+    overlay.remaining -= deltaTime;
+    if (overlay.remaining <= 0) {
+      removeCrackOverlay(overlay);
+    } else {
+      overlay.material.opacity = 0.92 * Math.min(1, overlay.remaining / 0.45);
+    }
   }
 }
 
@@ -388,10 +518,41 @@ function playSquishSound(isRelease = false) {
   }
 }
 
+function playCrackleSound(strength = 1) {
+  if (!soundEnabled || !audioContext) return;
+
+  const now = audioContext.currentTime;
+  for (let burst = 0; burst < 3; burst += 1) {
+    const duration = 0.022 + Math.random() * 0.022;
+    const frameCount = Math.floor(audioContext.sampleRate * duration);
+    const noiseBuffer = audioContext.createBuffer(1, frameCount, audioContext.sampleRate);
+    const noiseData = noiseBuffer.getChannelData(0);
+    for (let i = 0; i < frameCount; i += 1) {
+      noiseData[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / frameCount, 2);
+    }
+
+    const startAt = now + burst * 0.014 + Math.random() * 0.012;
+    const noise = audioContext.createBufferSource();
+    noise.buffer = noiseBuffer;
+    const highPass = audioContext.createBiquadFilter();
+    highPass.type = "highpass";
+    highPass.frequency.setValueAtTime(1250 + Math.random() * 850, startAt);
+    const crackGain = audioContext.createGain();
+    const peak = 0.052 * strength * (0.72 + Math.random() * 0.56);
+    crackGain.gain.setValueAtTime(0.001, startAt);
+    crackGain.gain.exponentialRampToValueAtTime(peak, startAt + 0.002);
+    crackGain.gain.exponentialRampToValueAtTime(0.001, startAt + duration);
+    noise.connect(highPass).connect(crackGain).connect(audioContext.destination);
+    noise.start(startAt);
+    noise.stop(startAt + duration);
+  }
+}
+
 function releasePress(pointerId) {
   const press = activePresses.get(pointerId);
   if (!press) return;
   activePresses.delete(pointerId);
+  if (press.crackOverlay) press.crackOverlay.held = false;
   const isTap = !press.moved && performance.now() - press.startedAt < 220;
   if (isTap) {
     if (tapSqueezes.length >= 4) tapSqueezes.shift();
@@ -406,30 +567,45 @@ function releasePress(pointerId) {
 
 renderer.domElement.addEventListener("pointerdown", (event) => {
   if (event.pointerType === "mouse" && event.button !== 0) return;
-  const point = findPeachContact(event);
-  if (!point) return;
+  const contact = findPeachContact(event);
+  if (!contact) return;
 
   event.preventDefault();
   renderer.domElement.setPointerCapture(event.pointerId);
-  activePresses.set(event.pointerId, {
-    point,
-    origin: point.clone(),
+  const press = {
+    point: contact.point,
+    uv: contact.uv,
+    origin: contact.point.clone(),
+    lastCrackPoint: contact.point.clone(),
     strength: 1,
     startedAt: performance.now(),
+    lastCrackleAt: performance.now(),
     moved: false,
-  });
+  };
+  activePresses.set(event.pointerId, press);
   renderer.domElement.classList.add("is-squeezing");
-  updateStatus("软软的～");
+  updateStatus("咔嚓～");
+  press.crackOverlay = addCrackOverlay(contact.uv, true);
   playSquishSound();
+  playCrackleSound();
 });
 
 renderer.domElement.addEventListener("pointermove", (event) => {
   const press = activePresses.get(event.pointerId);
   if (!press) return;
-  const point = findPeachContact(event);
-  if (point) {
-    press.point.lerp(point, 0.72);
+  const contact = findPeachContact(event);
+  if (contact) {
+    press.point.lerp(contact.point, 0.72);
+    press.uv.copy(contact.uv);
     if (press.origin.distanceToSquared(press.point) > 0.01) press.moved = true;
+    const now = performance.now();
+    if (press.lastCrackPoint.distanceToSquared(press.point) > 0.09 && now - press.lastCrackleAt > 90) {
+      if (press.crackOverlay) press.crackOverlay.held = false;
+      press.crackOverlay = addCrackOverlay(press.uv, true);
+      playCrackleSound(0.68);
+      press.lastCrackPoint.copy(press.point);
+      press.lastCrackleAt = now;
+    }
   }
 });
 
@@ -473,6 +649,7 @@ function animate() {
   peach.rotation.y = -0.12 + Math.sin(elapsed * 0.48) * 0.018;
 
   updatePeachDeformation(deltaTime);
+  updateCrackOverlays(deltaTime);
   renderer.render(scene, camera);
   requestAnimationFrame(animate);
 }
