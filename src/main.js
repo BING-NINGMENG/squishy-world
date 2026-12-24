@@ -8,6 +8,8 @@ const statusMessage = document.querySelector(".status-card > span:last-child");
 const progressFill = document.querySelector(".progress-fill");
 const progressValue = document.querySelector(".progress-value");
 const progressTrack = document.querySelector(".progress-track");
+const progressPanel = document.querySelector(".progress-panel");
+const statusCard = document.querySelector(".status-card");
 const victoryOverlay = document.querySelector(".victory-overlay");
 const replayButton = document.querySelector(".replay-button");
 
@@ -253,6 +255,13 @@ const damageTexture = new THREE.CanvasTexture(damageCanvas);
 damageTexture.colorSpace = THREE.SRGBColorSpace;
 damageTexture.wrapS = THREE.RepeatWrapping;
 damageTexture.wrapT = THREE.ClampToEdgeWrapping;
+const peelCanvas = document.createElement("canvas");
+peelCanvas.width = 512;
+peelCanvas.height = 256;
+const peelContext = peelCanvas.getContext("2d");
+const peelTexture = new THREE.CanvasTexture(peelCanvas);
+peelTexture.wrapS = THREE.RepeatWrapping;
+peelTexture.wrapT = THREE.ClampToEdgeWrapping;
 const damageMaterial = new THREE.MeshBasicMaterial({
   map: damageTexture,
   transparent: true,
@@ -301,40 +310,70 @@ function drawDamageCracks() {
   for (const mark of damageMarks) {
     const centerX = mark.uv.x * width;
     const centerY = (1 - mark.uv.y) * height;
-    const scale = 0.45 + mark.intensity * 0.9;
-    const crackCount = 5 + Math.floor(mark.intensity * 4);
+    const scale = 0.55 + mark.intensity * 0.78;
+    const creaseCount = 8 + Math.floor(mark.intensity * 5);
     const copies = [centerX];
-    if (centerX < 36) copies.push(centerX + width);
-    if (centerX > width - 36) copies.push(centerX - width);
+    if (centerX < 72) copies.push(centerX + width);
+    if (centerX > width - 72) copies.push(centerX - width);
 
     for (const copyX of copies) {
-      for (let i = 0; i < crackCount; i += 1) {
-        const angle = (i / crackCount) * Math.PI * 2 + Math.sin(i * 9.7 + centerX) * 0.16;
-        const length = (9 + ((i * 17) % 13) + squeezeProgress * 8) * scale;
-        const bend = Math.sin(i * 5.3 + centerY) * 4 * scale;
-        const startX = copyX + Math.cos(angle) * 2;
-        const startY = centerY + Math.sin(angle) * 2;
-        const midX = copyX + Math.cos(angle) * length * 0.58 + bend * Math.sin(angle);
-        const midY = centerY + Math.sin(angle) * length * 0.58 - bend * Math.cos(angle);
-        const endX = copyX + Math.cos(angle + 0.04 * Math.sin(i * 2.8)) * length;
-        const endY = centerY + Math.sin(angle + 0.04 * Math.cos(i * 3.1)) * length;
-
+      const random = (value) => {
+        const wave = Math.sin(value * 127.1 + 311.7) * 43758.5453;
+        return wave - Math.floor(wave);
+      };
+      const radiusX = (17 + mark.intensity * 16 + squeezeProgress * 12) * scale;
+      const radiusY = radiusX * 0.72;
+      const drawFold = (path, color, lineWidth, offset = 0) => {
         damageContext.beginPath();
-        damageContext.moveTo(startX, startY);
-        damageContext.lineTo(midX, midY);
-        damageContext.lineTo(endX, endY);
-        damageContext.strokeStyle = `rgba(150, 66, 94, ${0.24 + mark.intensity * 0.34})`;
-        damageContext.lineWidth = 0.9 + mark.intensity * 0.75;
+        damageContext.moveTo(path[0][0] + offset, path[0][1] + offset);
+        for (let point = 1; point < path.length; point += 1) {
+          damageContext.lineTo(path[point][0] + offset, path[point][1] + offset);
+        }
+        damageContext.strokeStyle = color;
+        damageContext.lineWidth = lineWidth;
         damageContext.lineCap = "round";
+        damageContext.lineJoin = "round";
         damageContext.stroke();
+      };
 
-        damageContext.beginPath();
-        damageContext.moveTo(startX - 0.7, startY - 0.7);
-        damageContext.lineTo(midX - 0.7, midY - 0.7);
-        damageContext.lineTo(endX - 0.7, endY - 0.7);
-        damageContext.strokeStyle = `rgba(255, 247, 249, ${0.35 + mark.intensity * 0.35})`;
-        damageContext.lineWidth = 0.65;
-        damageContext.stroke();
+      for (let i = 0; i < creaseCount; i += 1) {
+        const seed = mark.seed + i * 19.19;
+        const angle = (i / creaseCount) * Math.PI * 2 + (random(seed) - 0.5) * 0.44;
+        const startRadius = 0.5 + random(seed + 1) * 0.44;
+        const length = (8 + random(seed + 2) * 11 + squeezeProgress * 10) * scale;
+        const direction = angle + Math.PI * 0.5 + (random(seed + 3) - 0.5) * 0.7;
+        let currentX = copyX + Math.cos(angle) * radiusX * startRadius;
+        let currentY = centerY + Math.sin(angle) * radiusY * startRadius;
+        const points = [[currentX, currentY]];
+
+        for (let step = 0; step < 3; step += 1) {
+          const turn = (random(seed + 4 + step) - 0.5) * 1.1;
+          const distance = length / 3 * (0.65 + random(seed + 12 + step) * 0.68);
+          currentX += Math.cos(direction + turn) * distance;
+          currentY += Math.sin(direction + turn) * distance * 0.74;
+          points.push([currentX, currentY]);
+        }
+
+        drawFold(points, `rgba(255, 247, 249, ${0.24 + mark.intensity * 0.24})`, 1 + mark.intensity * 0.7, -0.7);
+        drawFold(points, `rgba(137, 54, 82, ${0.17 + mark.intensity * 0.24})`, 0.7 + mark.intensity * 0.75);
+      }
+
+      const spurCount = 2 + Math.floor(mark.intensity * 2);
+      for (let i = 0; i < spurCount; i += 1) {
+        const seed = mark.seed + 500 + i * 7.3;
+        const angle = random(seed) * Math.PI * 2;
+        const start = 0.45 + random(seed + 1) * 0.28;
+        const startX = copyX + Math.cos(angle) * radiusX * start;
+        const startY = centerY + Math.sin(angle) * radiusY * start;
+        const direction = angle + (random(seed + 2) - 0.5) * 0.72;
+        const length = 9 + squeezeProgress * 14 + random(seed + 3) * 8;
+        const path = [
+          [startX, startY],
+          [startX + Math.cos(direction) * length * 0.55, startY + Math.sin(direction) * length * 0.42],
+          [startX + Math.cos(direction + 0.2) * length, startY + Math.sin(direction + 0.2) * length * 0.78],
+        ];
+        drawFold(path, `rgba(255, 247, 249, ${0.28 + mark.intensity * 0.2})`, 0.9, -0.6);
+        drawFold(path, `rgba(137, 54, 82, ${0.2 + mark.intensity * 0.3})`, 0.7 + mark.intensity * 0.5);
       }
     }
   }
@@ -342,15 +381,25 @@ function drawDamageCracks() {
   damageTexture.needsUpdate = true;
 }
 
-function updateProgress(amount, uv) {
+function updateProgress(amount, uv, point) {
   if (gameWon || amount <= 0) return;
   const previousPercent = Math.round(squeezeProgress * 100);
   squeezeProgress = Math.min(1, squeezeProgress + amount);
   if (uv) {
-    damageMarks.push({
-      uv: uv.clone(),
-      intensity: Math.min(1, 0.35 + squeezeProgress * 0.65),
-    });
+    const existing = damageMarks.find(
+      (mark) => Math.abs(mark.uv.x - uv.x) < 0.075 && Math.abs(mark.uv.y - uv.y) < 0.12,
+    );
+    if (existing) {
+      existing.intensity = Math.min(1, existing.intensity + amount * 0.95);
+      if (point) existing.point.copy(point);
+    } else {
+      damageMarks.push({
+        uv: uv.clone(),
+        point: point?.clone(),
+        seed: Math.random() * 1000,
+        intensity: Math.min(1, 0.35 + squeezeProgress * 0.65),
+      });
+    }
     if (damageMarks.length > 28) damageMarks.shift();
   }
 
@@ -367,69 +416,99 @@ function updateProgress(amount, uv) {
 }
 
 function createPeachFragments() {
-  const sectorCount = 8;
-  const sectors = Array.from({ length: sectorCount }, () => ({ positions: [], uvs: [] }));
-  const uvAttribute = peachGeometry.getAttribute("uv");
-  const index = peachGeometry.index;
-  const vertexCount = index ? index.count : peachPositions.count;
+  const pieces = [];
+  const marks = damageMarks.slice(-12);
+  for (const mark of marks) {
+    const point = mark.point;
+    if (!point) continue;
+    const normal = point.clone().normalize();
+    const center = peachMesh.position.clone().add(point).addScaledVector(normal, 0.035);
+    const chipCount = 1 + Math.floor(mark.intensity * 2);
+    const tangent = new THREE.Vector3(1, 0, 0);
+    tangent.addScaledVector(normal, -tangent.dot(normal)).normalize();
+    const bitangent = normal.clone().cross(tangent).normalize();
 
-  for (let i = 0; i < vertexCount; i += 3) {
-    const vertexIds = index
-      ? [index.getX(i), index.getX(i + 1), index.getX(i + 2)]
-      : [i, i + 1, i + 2];
-    const centerX = vertexIds.reduce((sum, id) => sum + originalPositions[id * 3], 0) / 3;
-    const centerY = vertexIds.reduce((sum, id) => sum + originalPositions[id * 3 + 1], 0) / 3;
-    const angle = (Math.atan2(centerY, centerX) + Math.PI) / (Math.PI * 2);
-    const sector = Math.min(sectorCount - 1, Math.floor(angle * sectorCount));
-    const shard = sectors[sector];
+    for (let chip = 0; chip < chipCount; chip += 1) {
+      const shape = new THREE.Shape();
+      const sides = 6 + Math.floor(Math.random() * 3);
+      const radius = 0.035 + Math.random() * 0.035;
+      const points = [];
+      for (let i = 0; i < sides; i += 1) {
+        const angle = (i / sides) * Math.PI * 2;
+        const distance = radius * (0.58 + Math.random() * 0.68);
+        points.push([Math.cos(angle) * distance, Math.sin(angle) * distance]);
+      }
+      shape.moveTo(points[0][0], points[0][1]);
+      for (let i = 1; i < points.length; i += 1) {
+        shape.lineTo(points[i][0], points[i][1]);
+      }
+      shape.closePath();
 
-    for (const id of vertexIds) {
-      const offset = id * 3;
-      shard.positions.push(
-        originalPositions[offset],
-        originalPositions[offset + 1],
-        originalPositions[offset + 2],
-      );
-      shard.uvs.push(uvAttribute.getX(id), uvAttribute.getY(id));
+      const geometry = new THREE.ShapeGeometry(shape, 1);
+      const material = peachMesh.material.clone();
+      material.side = THREE.DoubleSide;
+      material.alphaMap = null;
+      material.transparent = false;
+      material.depthWrite = true;
+      material.color.offsetHSL(0, 0.03, (Math.random() - 0.5) * 0.12);
+      const flake = new THREE.Mesh(geometry, material);
+      const tangentAngle = mark.seed + (chip / chipCount) * Math.PI * 2;
+      const direction = tangent.clone().multiplyScalar(Math.cos(tangentAngle))
+        .addScaledVector(bitangent, Math.sin(tangentAngle));
+      const flakeNormal = normal.clone().addScaledVector(direction, (Math.random() - 0.5) * 0.18).normalize();
+      flake.position.copy(center).addScaledVector(direction, 0.12 + mark.intensity * 0.13);
+      flake.position.addScaledVector(flakeNormal, 0.02);
+      flake.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), flakeNormal);
+      flake.renderOrder = 5;
+      peach.add(flake);
+
+      pieces.push({
+        mesh: flake,
+        origin: flake.position.clone(),
+        offset: tangent.multiplyScalar(0.035 + Math.random() * 0.045),
+        rotation: new THREE.Vector3(
+          (Math.random() - 0.5) * 0.18,
+          (Math.random() - 0.5) * 0.18,
+          (Math.random() - 0.5) * 0.22,
+        ),
+        opening: 0,
+      });
+    }
+  }
+  return pieces;
+}
+
+function drawPeelMask() {
+  peelContext.fillStyle = "#ffffff";
+  peelContext.fillRect(0, 0, peelCanvas.width, peelCanvas.height);
+
+  for (const mark of damageMarks) {
+    const centerX = mark.uv.x * peelCanvas.width;
+    const centerY = (1 - mark.uv.y) * peelCanvas.height;
+    const radiusX = 7 + mark.intensity * 52;
+    const radiusY = radiusX * (0.58 + mark.intensity * 0.16);
+    const copies = [centerX];
+    if (centerX < radiusX) copies.push(centerX + peelCanvas.width);
+    if (centerX > peelCanvas.width - radiusX) copies.push(centerX - peelCanvas.width);
+
+    for (const copyX of copies) {
+      peelContext.beginPath();
+      const points = 13;
+      for (let i = 0; i < points; i += 1) {
+        const angle = (i / points) * Math.PI * 2;
+        const roughness = 0.68 + Math.abs(Math.sin(mark.seed + i * 4.7)) * 0.52;
+        const x = copyX + Math.cos(angle) * radiusX * roughness;
+        const y = centerY + Math.sin(angle) * radiusY * roughness;
+        if (i === 0) peelContext.moveTo(x, y);
+        else peelContext.lineTo(x, y);
+      }
+      peelContext.closePath();
+      peelContext.fillStyle = "#000000";
+      peelContext.fill();
     }
   }
 
-  const pieces = [];
-  for (let i = 0; i < sectors.length; i += 1) {
-    const shard = sectors[i];
-    if (shard.positions.length === 0) continue;
-
-    const geometry = new THREE.BufferGeometry();
-    geometry.setAttribute("position", new THREE.Float32BufferAttribute(shard.positions, 3));
-    geometry.setAttribute("uv", new THREE.Float32BufferAttribute(shard.uvs, 2));
-    geometry.computeVertexNormals();
-
-    const mesh = new THREE.Group();
-    mesh.position.copy(peachMesh.position);
-    const shellPiece = new THREE.Mesh(geometry, peachMesh.material);
-    shellPiece.castShadow = true;
-    shellPiece.receiveShadow = true;
-    const crackPiece = new THREE.Mesh(geometry, damageMaterial);
-    crackPiece.renderOrder = 4;
-    mesh.add(shellPiece, crackPiece);
-    peach.add(mesh);
-
-    const angle = ((i + 0.5) / sectorCount) * Math.PI * 2;
-    pieces.push({
-      mesh,
-      velocity: new THREE.Vector3(
-        Math.cos(angle) * (1.1 + Math.random() * 0.65),
-        0.35 + Math.sin(angle) * 0.8 + Math.random() * 0.4,
-        0.6 + Math.random() * 0.5,
-      ),
-      spin: new THREE.Vector3(
-        (Math.random() - 0.5) * 2.8,
-        (Math.random() - 0.5) * 2.8,
-        (Math.random() - 0.5) * 2.8,
-      ),
-    });
-  }
-  return pieces;
+  peelTexture.needsUpdate = true;
 }
 
 function breakPeachShell() {
@@ -440,18 +519,26 @@ function breakPeachShell() {
   renderer.domElement.classList.remove("is-squeezing");
   window.clearTimeout(filmClearTimer);
   drawFilmWrinkles();
-  peachMesh.visible = false;
   filmMesh.visible = false;
-  damageMesh.visible = false;
   for (const child of peach.children) {
     if (child.name.startsWith("face-")) child.visible = false;
   }
+  peach.getObjectByName("peach-stem").position.y = 2.08;
+  peach.getObjectByName("peach-leaf").position.y = 2.15;
+  progressPanel.hidden = true;
+  statusCard.hidden = true;
+  drawPeelMask();
+  peachMesh.scale.set(1, 0.76, 0.9);
+  peachMesh.material.alphaMap = peelTexture;
+  peachMesh.material.transparent = true;
+  peachMesh.material.depthWrite = false;
+  peachMesh.material.needsUpdate = true;
 
   const softCore = new THREE.Mesh(
     new THREE.SphereGeometry(2.55, 64, 48),
     new THREE.MeshPhysicalMaterial({
-      color: 0xffc7d2,
-      roughness: 0.58,
+      color: 0xffded7,
+      roughness: 0.82,
       clearcoat: 0.08,
       sheen: 0.72,
       sheenColor: new THREE.Color(0xffe6eb),
@@ -459,7 +546,7 @@ function breakPeachShell() {
   );
   softCore.name = "soft-peach-core";
   softCore.position.copy(peachMesh.position);
-  softCore.scale.setScalar(0.75);
+  softCore.scale.set(0.82, 0.62, 0.78);
   softCore.castShadow = true;
   peach.add(softCore);
 
@@ -472,11 +559,14 @@ function breakPeachShell() {
 
 function animateFracturePieces(deltaTime) {
   for (const piece of fracturePieces) {
-    piece.velocity.y -= 2.2 * deltaTime;
-    piece.mesh.position.addScaledVector(piece.velocity, deltaTime);
-    piece.mesh.rotation.x += piece.spin.x * deltaTime;
-    piece.mesh.rotation.y += piece.spin.y * deltaTime;
-    piece.mesh.rotation.z += piece.spin.z * deltaTime;
+    piece.opening = Math.min(1, piece.opening + deltaTime / 0.62);
+    const easedOpen = 1 - (1 - piece.opening) ** 3;
+    piece.mesh.position.copy(piece.origin).addScaledVector(piece.offset, easedOpen);
+    piece.mesh.rotation.set(
+      piece.rotation.x * easedOpen,
+      piece.rotation.y * easedOpen,
+      piece.rotation.z * easedOpen,
+    );
   }
 }
 
@@ -749,7 +839,7 @@ function releasePress(pointerId) {
   if (isTap) {
     if (tapSqueezes.length >= 4) tapSqueezes.shift();
     tapSqueezes.push({ point: press.point.clone(), duration: 0.22, remaining: 0.22 });
-    updateProgress(0.025, press.uv);
+      updateProgress(0.07, press.uv, press.point);
   }
   renderer.domElement.classList.toggle("is-squeezing", activePresses.size > 0);
   window.clearTimeout(filmClearTimer);
@@ -791,7 +881,7 @@ renderer.domElement.addEventListener("pointerdown", (event) => {
   drawFilmWrinkles();
   playSquishSound();
   playCrackleSound();
-  updateProgress(0.06, contact.uv);
+  updateProgress(0.18, contact.uv, contact.point);
 });
 
 renderer.domElement.addEventListener("pointermove", (event) => {
@@ -806,7 +896,7 @@ renderer.domElement.addEventListener("pointermove", (event) => {
     if (travelSquared > 0.01) press.moved = true;
     const progressStep = press.point.distanceTo(press.lastProgressPoint);
     if (progressStep > 0.025) {
-      updateProgress(progressStep * 0.025, press.uv);
+      updateProgress(progressStep * 0.05, press.uv, press.point);
       press.lastProgressPoint.copy(press.point);
     }
     const now = performance.now();
@@ -862,7 +952,7 @@ function animate() {
     peach.position.y += (0.12 + Math.sin(elapsed * 1.15) * 0.025 - peach.position.y) * 0.025;
     peach.rotation.z = -0.04 + Math.sin(elapsed * 0.72) * 0.012;
     peach.rotation.y = -0.12 + Math.sin(elapsed * 0.48) * 0.018;
-    for (const press of activePresses.values()) updateProgress(deltaTime * 0.07);
+    for (const press of activePresses.values()) updateProgress(deltaTime * 0.15);
     updatePeachDeformation(deltaTime);
   }
   renderer.render(scene, camera);
