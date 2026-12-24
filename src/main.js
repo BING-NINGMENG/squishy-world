@@ -4,6 +4,7 @@ const container = document.querySelector("#canvas-container");
 const shell = document.querySelector(".game-shell");
 const soundButton = document.querySelector(".sound-button");
 const backButton = document.querySelector(".back-button");
+const statusMessage = document.querySelector(".status-card > span:last-child");
 
 const scene = new THREE.Scene();
 scene.fog = new THREE.FogExp2(0xffdbe8, 0.018);
@@ -110,6 +111,7 @@ function makePeach() {
   });
 
   const peachMesh = new THREE.Mesh(makePeachGeometry(), peachMaterial);
+  peachMesh.name = "peach-surface";
   peachMesh.castShadow = true;
   peachMesh.receiveShadow = true;
   peachMesh.position.y = -0.08;
@@ -190,6 +192,93 @@ function makePeach() {
 
 const peach = makePeach();
 scene.add(peach);
+const peachMesh = peach.getObjectByName("peach-surface");
+const peachGeometry = peachMesh.geometry;
+const peachPositions = peachGeometry.attributes.position;
+peachPositions.setUsage(THREE.DynamicDrawUsage);
+const originalPositions = peachPositions.array.slice();
+const deformation = new Float32Array(peachPositions.count);
+const deformationVelocity = new Float32Array(peachPositions.count);
+const deformationTarget = new Float32Array(peachPositions.count);
+const activePresses = new Map();
+const pointerNdc = new THREE.Vector2();
+const raycaster = new THREE.Raycaster();
+const contactRadius = 0.58;
+let statusResetTimer;
+
+function findPeachContact(event) {
+  const bounds = renderer.domElement.getBoundingClientRect();
+  pointerNdc.set(
+    ((event.clientX - bounds.left) / bounds.width) * 2 - 1,
+    -((event.clientY - bounds.top) / bounds.height) * 2 + 1,
+  );
+  raycaster.setFromCamera(pointerNdc, camera);
+  const hit = raycaster.intersectObject(peachMesh, false)[0];
+  return hit ? peachMesh.worldToLocal(hit.point.clone()) : null;
+}
+
+function updateStatus(message, resetAfter = 0) {
+  window.clearTimeout(statusResetTimer);
+  statusMessage.textContent = message;
+  if (resetAfter > 0) {
+    statusResetTimer = window.setTimeout(() => {
+      if (activePresses.size === 0) statusMessage.textContent = "轻轻捏捏它";
+    }, resetAfter);
+  }
+}
+
+function updatePeachDeformation(deltaTime) {
+  if (activePresses.size === 0 && !deformation.some((value) => Math.abs(value) > 0.0001)) {
+    return;
+  }
+
+  deformationTarget.fill(0);
+  for (const press of activePresses.values()) {
+    for (let i = 0; i < peachPositions.count; i += 1) {
+      const offset = i * 3;
+      const dx = originalPositions[offset] - press.point.x;
+      const dy = originalPositions[offset + 1] - press.point.y;
+      const dz = originalPositions[offset + 2] - press.point.z;
+      const distance = Math.sqrt(dx * dx + dy * dy + dz * dz);
+      const center = Math.exp(-(distance * distance) / (2 * contactRadius * contactRadius));
+      const ringDistance = (distance - contactRadius * 1.28) / 0.2;
+      const softRim = Math.exp(-(ringDistance * ringDistance));
+      deformationTarget[i] += press.strength * (-0.48 * center + 0.095 * softRim);
+    }
+  }
+
+  const spring = 115;
+  const damping = 16;
+  const velocityRetention = Math.exp(-damping * deltaTime);
+  let hasMovement = activePresses.size > 0;
+
+  for (let i = 0; i < peachPositions.count; i += 1) {
+    const acceleration = (deformationTarget[i] - deformation[i]) * spring;
+    deformationVelocity[i] = (deformationVelocity[i] + acceleration * deltaTime) * velocityRetention;
+    deformation[i] += deformationVelocity[i] * deltaTime;
+    if (Math.abs(deformation[i]) > 0.0001 || Math.abs(deformationVelocity[i]) > 0.001) {
+      hasMovement = true;
+    } else {
+      deformation[i] = 0;
+      deformationVelocity[i] = 0;
+    }
+
+    const offset = i * 3;
+    const baseX = originalPositions[offset];
+    const baseY = originalPositions[offset + 1];
+    const baseZ = originalPositions[offset + 2];
+    const normalLength = Math.sqrt(baseX * baseX + baseY * baseY + baseZ * baseZ);
+    const displacement = deformation[i] / normalLength;
+    peachPositions.array[offset] = baseX + baseX * displacement;
+    peachPositions.array[offset + 1] = baseY + baseY * displacement;
+    peachPositions.array[offset + 2] = baseZ + baseZ * displacement;
+  }
+
+  if (hasMovement) {
+    peachPositions.needsUpdate = true;
+    peachGeometry.computeVertexNormals();
+  }
+}
 
 const ground = new THREE.Mesh(
   new THREE.CircleGeometry(4.8, 64),
@@ -228,6 +317,95 @@ window.addEventListener("orientationchange", onResize, { passive: true });
 updateLayout();
 
 let soundEnabled = true;
+let audioContext;
+
+function playSquishSound(isRelease = false) {
+  if (!soundEnabled) return;
+
+  const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+  if (!AudioContextClass) {
+    updateStatus("此浏览器暂不支持音效", 1400);
+    return;
+  }
+
+  audioContext ??= new AudioContextClass();
+  if (audioContext.state === "suspended") audioContext.resume();
+
+  const now = audioContext.currentTime;
+  const duration = isRelease ? 0.18 : 0.26;
+  const frameCount = Math.floor(audioContext.sampleRate * duration);
+  const noiseBuffer = audioContext.createBuffer(1, frameCount, audioContext.sampleRate);
+  const noiseData = noiseBuffer.getChannelData(0);
+  for (let i = 0; i < frameCount; i += 1) {
+    noiseData[i] = (Math.random() * 2 - 1) * (1 - i / frameCount);
+  }
+
+  const noise = audioContext.createBufferSource();
+  noise.buffer = noiseBuffer;
+  const lowPass = audioContext.createBiquadFilter();
+  lowPass.type = "lowpass";
+  lowPass.frequency.setValueAtTime(isRelease ? 580 : 920, now);
+  lowPass.Q.value = 0.8;
+  const noiseGain = audioContext.createGain();
+  const peak = isRelease ? 0.045 : 0.11;
+  noiseGain.gain.setValueAtTime(0.001, now);
+  noiseGain.gain.exponentialRampToValueAtTime(peak, now + 0.025);
+  noiseGain.gain.exponentialRampToValueAtTime(0.001, now + duration);
+  noise.connect(lowPass).connect(noiseGain).connect(audioContext.destination);
+  noise.start(now);
+  noise.stop(now + duration);
+
+  if (!isRelease) {
+    const softTone = audioContext.createOscillator();
+    const toneGain = audioContext.createGain();
+    softTone.type = "sine";
+    softTone.frequency.setValueAtTime(175, now);
+    softTone.frequency.exponentialRampToValueAtTime(92, now + duration);
+    toneGain.gain.setValueAtTime(0.001, now);
+    toneGain.gain.exponentialRampToValueAtTime(0.035, now + 0.025);
+    toneGain.gain.exponentialRampToValueAtTime(0.001, now + duration);
+    softTone.connect(toneGain).connect(audioContext.destination);
+    softTone.start(now);
+    softTone.stop(now + duration);
+  }
+}
+
+function releasePress(pointerId) {
+  if (!activePresses.delete(pointerId)) return;
+  renderer.domElement.classList.toggle("is-squeezing", activePresses.size > 0);
+  if (activePresses.size > 0) return;
+
+  playSquishSound(true);
+  updateStatus("慢慢回弹中…", 700);
+}
+
+renderer.domElement.addEventListener("pointerdown", (event) => {
+  if (event.pointerType === "mouse" && event.button !== 0) return;
+  const point = findPeachContact(event);
+  if (!point) return;
+
+  event.preventDefault();
+  renderer.domElement.setPointerCapture(event.pointerId);
+  activePresses.set(event.pointerId, { point, strength: 1 });
+  renderer.domElement.classList.add("is-squeezing");
+  updateStatus("软软的～");
+  playSquishSound();
+});
+
+renderer.domElement.addEventListener("pointermove", (event) => {
+  const press = activePresses.get(event.pointerId);
+  if (!press) return;
+  const point = findPeachContact(event);
+  if (point) press.point.lerp(point, 0.72);
+});
+
+renderer.domElement.addEventListener("pointerup", (event) => releasePress(event.pointerId));
+renderer.domElement.addEventListener("pointercancel", (event) => releasePress(event.pointerId));
+renderer.domElement.addEventListener("lostpointercapture", (event) => releasePress(event.pointerId));
+window.addEventListener("blur", () => {
+  for (const pointerId of activePresses.keys()) releasePress(pointerId);
+});
+
 soundButton.addEventListener("click", () => {
   soundEnabled = !soundEnabled;
   soundButton.setAttribute("aria-pressed", String(soundEnabled));
@@ -237,6 +415,7 @@ soundButton.addEventListener("click", () => {
   svg.innerHTML = soundEnabled
     ? '<path d="M4 9v6h4l5 4V5L8 9H4Z"></path><path d="M16 8.2a5 5 0 0 1 0 7.6M18.7 5.5a9 9 0 0 1 0 13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"></path>'
     : '<path d="M4 9v6h4l5 4V5L8 9H4Z"></path><path d="m16 9 5 6M21 9l-5 6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"></path>';
+  updateStatus(soundEnabled ? "声音已开启" : "声音已关闭", 1200);
 });
 
 backButton.addEventListener("click", () => {
@@ -253,11 +432,13 @@ backButton.addEventListener("click", () => {
 const clock = new THREE.Clock();
 
 function animate() {
-  const elapsed = clock.getElapsedTime();
+  const deltaTime = Math.min(clock.getDelta(), 0.033);
+  const elapsed = clock.elapsedTime;
   peach.position.y += (0.12 + Math.sin(elapsed * 1.15) * 0.025 - peach.position.y) * 0.025;
   peach.rotation.z = -0.04 + Math.sin(elapsed * 0.72) * 0.012;
   peach.rotation.y = -0.12 + Math.sin(elapsed * 0.48) * 0.018;
 
+  updatePeachDeformation(deltaTime);
   renderer.render(scene, camera);
   requestAnimationFrame(animate);
 }

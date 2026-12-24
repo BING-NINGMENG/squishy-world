@@ -50,6 +50,10 @@ body {
   touch-action: none;
 }
 
+.canvas-container canvas.is-squeezing {
+  cursor: grabbing;
+}
+
 .top-bar {
   position: absolute;
   z-index: 10;
